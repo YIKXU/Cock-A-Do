@@ -1,29 +1,22 @@
 // A separate, browser-local Postgres database runs the very same migration/RPCs as Supabase.
 // Identity switching exists ONLY in this explicitly selected demo backend.
 import { PGlite } from "@electric-sql/pglite";
-import migration from "../supabase/migrations/001_workspace.sql?raw";
+import { applyLocalMigrations, mockAuthSql as mockAuth } from "./migrations";
 import type { Backend, Member, Project, ProjectSummary } from "./types";
+
+export { mockAuth };
 
 export const demoMembers: Member[] = [
   { id: "00000000-0000-4000-8000-000000000001", name: "You" },
   { id: "00000000-0000-4000-8000-000000000002", name: "Sam" },
 ];
-export const mockAuth = `create schema auth;
-  create role anon; create role authenticated;
-  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;`;
 let database: Promise<PGlite> | null = null;
 async function getDatabase() {
   if (!database)
     database = (async () => {
       const db = new PGlite("idb://group-workspace-mvp-v1");
       await db.waitReady;
-      const check = await db.query<{ name: string | null }>(
-        "select to_regclass('public.workspaces')::text as name",
-      );
-      if (!check.rows[0].name) {
-        await db.exec(mockAuth);
-        await db.exec(migration);
-      }
+      await applyLocalMigrations(db);
       return db;
     })();
   return database;

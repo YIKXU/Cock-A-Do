@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
-import migration from "../supabase/migrations/001_workspace.sql?raw";
+import { applyLocalMigrations } from "./migrations";
 import { contributionReport, finalDefaults, surveyDefaults } from "./logic";
 import type { Project, Task } from "./types";
 
@@ -89,10 +89,7 @@ async function reviews(dispute = false) {
 }
 beforeAll(async () => {
   await db.waitReady;
-  await db.exec(
-    "create schema auth; create role anon; create role authenticated; create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;",
-  );
-  await db.exec(migration);
+  await applyLocalMigrations(db);
 }, 30000);
 afterAll(async () => {
   await db.close();
@@ -335,5 +332,8 @@ describe("database-enforced team workflow", () => {
     });
     expect(project.data.final?.approvals).toEqual([]);
     expect(project.data.final?.version).toBe(2);
+  });
+  it("applies local migrations idempotently", async () => {
+    await expect(applyLocalMigrations(db)).resolves.toBeUndefined();
   });
 });

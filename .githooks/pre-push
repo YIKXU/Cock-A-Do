@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+set -e
+
+# Full verification gate before anything reaches GitHub / Vercel
+npm run check

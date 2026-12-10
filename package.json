@@ -8,7 +8,10 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check": "npm run lint && npm test && npm run build",
+    "hooks:install": "git config core.hooksPath .githooks && git config pull.rebase true && git config rebase.autoStash true && git config fetch.prune true",
+    "prepare": "git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath .githooks || true"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
