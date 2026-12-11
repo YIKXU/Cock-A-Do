@@ -1,5 +1,11 @@
 # Cock-a-do implementation — 11 December 2026
 
+## Live deployment
+
+Cock-A-Do is public at https://project-lknjr.vercel.app/. Supabase migrations 001–007 are applied and tracked; the existing project was preserved. Public Google sign-in and account preferences work. The phone reminder worker and one hourly Cron schedule are active. Each phone must opt in; physical device receipt remains to be checked. Resend's restricted own-address email test was delivered. Team email is disabled until a sending domain is verified. See [deployment-2026-12-11.md](deployment-2026-12-11.md).
+
+The sections below are the implementation history and retain their original verification status at each stage.
+
 ## Progress summary and notification update
 
 You now shows only the member's task count. Deliverable heading status pills have been removed from You; individual task pills remain. Shared deliverables done is displayed on Overview.

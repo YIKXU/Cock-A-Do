@@ -1,6 +1,10 @@
 # Cock-A-Do reminder delivery
 
-The local demo has working in-app reminders. Email and phone delivery code is prepared, but neither channel is activated on the live service. No live messages have been sent by this implementation task.
+The public app is live at https://project-lknjr.vercel.app/. Supabase migrations 001–007 are recorded as applied. The phone reminder server is deployed and enabled, with one active hourly Cron job. Devices still need to opt in before receiving pushes; receipt on a real phone has not yet been verified.
+
+Resend is connected using a Sending access key stored only in Supabase. The operator-only `test-email` mode sent to the configured account address, and Resend reported Delivered. The caller cannot select the recipient. Team email remains off (`email_ready=false`) because there is no verified sending domain. `REMINDER_TEST_EMAIL` controls the single allowed test recipient; the browser never receives the cron secret or email API key.
+
+The empty-recipient production worker check returned HTTP 200 with phone delivery enabled, zero sends and zero failures. Public Google sign-in and preference saving were verified. See [deployment-2026-12-11.md](deployment-2026-12-11.md) for the rollout record. The activation procedure below is for a new environment or recovery; do not duplicate the existing schedule.
 
 ## Behaviour
 
@@ -59,6 +63,6 @@ Uncertain jobs stop automatic retrying after 23 hours and need inspection. Email
 
 Local checks cover database authorization, safe push providers, subscription ownership/removal, reminder preferences and time zones, duplicate claims, claim tokens, completed/archived suppression, expired devices, encryption, HTTP delivery outcomes, Resend idempotency, permission timing and service-worker click safety. The Supabase Deno runtime type check and local encryption smoke check pass without sending messages.
 
-The browser check covered the simplified You page, Overview's shared count, in-app reminders, saving account preferences and a 390px phone layout without horizontal overflow. Real OAuth redirects, Supabase migration deployment, Cron operation, actual email/phone delivery, assistive technology and slowed animation playback remain unverified.
+The browser check covered the simplified You page, Overview's shared count, in-app reminders, saving account preferences and a 390px phone layout without horizontal overflow. Public OAuth and saving cloud preferences also pass. The own-address server email test is confirmed Delivered. Physical phone receipt, assistive technology and slowed animation playback remain unverified. The hourly job is active; see the deployment record for timed-run verification.
 
 Sources: [Apple web push requirements](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers), [WebKit Home Screen web push](https://webkit.org/blog/13878/), [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys), [Supabase scheduling](https://supabase.com/docs/guides/functions/schedule-functions).

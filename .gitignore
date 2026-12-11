@@ -31,3 +31,5 @@ dist-ssr
 .codex/
 .claude/
 *.tsbuildinfo
+supabase/.temp/
+supabase/.branches/

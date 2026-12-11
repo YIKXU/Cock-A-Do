@@ -19,7 +19,8 @@ This repository (`group-project-workspace`) is worked on with both **Google Anti
 - **GitHub:** `https://github.com/YIKXU/group-project-workspace` (active branch: `feature/essential-mvp`; Vercel production branch target: `main`)
 - **Supabase:** project ref `bjjqouorsvlwpvvrcsto` (`ap-southeast-1`, `https://bjjqouorsvlwpvvrcsto.supabase.co`), RLS + 5 RPC endpoints, Google Auth enabled
 - **Google Cloud OAuth:** project `heroic-vine-517213-b4`, Web Client ID `227201570150-4ure8fdu39l1pgumvqvmfg3q4mm5ecep.apps.googleusercontent.com` (Testing mode; JS origin `http://localhost:5173`, callback `https://bjjqouorsvlwpvvrcsto.supabase.co/auth/v1/callback`)
-- **Vercel:** project `group-project-workspace` (`prj_LVrnJGoaYkn9VzmPwHbl94fq9sB0`), SPA routing/headers in `vercel.json`
+- **Vercel:** project `group-project-workspace` (`prj_LVrnJGoaYkn9VzmPwHbl94fq9sB0`), public URL `https://project-lknjr.vercel.app/`. Production now tracks `feature/essential-mvp`; pushing that branch triggers a public deployment. SPA routing/headers are in `vercel.json`.
+- **Live rollout (11 December 2026):** migrations 001–007 are applied and tracked; do not edit them in place. Deadline worker deployed; phone delivery enabled; one hourly Supabase Cron job active. Resend own-address test delivered; team email remains disabled until a sending domain is verified. Physical phone receipt is not yet verified. See `.plans/deployment-2026-12-11.md`.
 
 ## 3. Key Files
 - `src/App.tsx`: sign-in, project selection, polling sync
