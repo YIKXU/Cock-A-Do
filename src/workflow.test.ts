@@ -337,3 +337,499 @@ describe("database-enforced team workflow", () => {
     await expect(applyLocalMigrations(db)).resolves.toBeUndefined();
   });
 });
+
+const deliverableId = "20000000-0000-4000-8000-000000000001";
+const coordinationPlan = {
+  course: "MKT1705",
+  expectations: "Flag blockers early.",
+  deliverables: [
+    {
+      id: deliverableId,
+      title: "Report",
+      criteria: "Sources checked",
+      dueDate: "2020-01-01",
+      archived: false,
+      tasks: [
+        {
+          id: task1,
+          title: "Research",
+          ownerId: alice,
+          dueDate: "2020-01-01",
+          archived: false,
+        },
+        {
+          id: task2,
+          title: "Write up",
+          ownerId: bob,
+          dueDate: "2020-01-01",
+          archived: false,
+        },
+      ],
+    },
+  ],
+};
+async function activePlan() {
+  await command(alice, "save_plan", coordinationPlan);
+  await command(alice, "approve_plan");
+  await command(bob, "approve_plan");
+}
+
+describe("device reminders", () => {
+  const subscription = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/test-device",
+    keys: { p256dh: "A".repeat(87), auth: "B".repeat(22) },
+  };
+  const prefs = {
+    beforeDays: 1,
+    overdue: true,
+    email: false,
+    timezone: "Asia/Singapore",
+    onboarded: true,
+  };
+  type PushJob = { id: string; token: string; payload: { dueDate: string } };
+  const device = (user: string, action = "save", value = subscription) =>
+    query<boolean>(
+      user,
+      "select public.workspace_push_device($1,$2) as result",
+      [action, JSON.stringify(value)],
+    );
+  const jobs = async () =>
+    (
+      await db.query<{ jobs: PushJob[] }>(
+        "select public.workspace_push_jobs() as jobs",
+      )
+    ).rows[0].jobs;
+  const preferences = (value = prefs) =>
+    query(alice, "select public.workspace_preferences($1) as result", [
+      JSON.stringify(value),
+    ]);
+  beforeEach(async () => {
+    await db.exec("delete from public.workspace_push_devices");
+    await db.query(
+      "select public.workspace_configure_delivery($1,true,false)",
+      ["C".repeat(87)],
+    );
+    await activePlan();
+    await db.query("update public.workspaces set phase='closed' where id<>$1", [
+      project.id,
+    ]);
+    await preferences();
+  });
+  it("keeps subscriptions and worker settings private and rejects unsafe endpoints", async () => {
+    await device(alice);
+    expect(await device(bob, "status")).toBe(false);
+    await device(bob, "remove");
+    expect(await device(alice, "status")).toBe(true);
+    await expect(
+      device(alice, "save", {
+        ...subscription,
+        endpoint: "https://127.0.0.1/internal",
+      }),
+    ).rejects.toThrow("not supported");
+    await expect(
+      device(alice, "save", {
+        ...subscription,
+        endpoint: "https://fcm.googleapis.com.attacker.test/send",
+      }),
+    ).rejects.toThrow("not supported");
+    await expect(
+      device(alice, "save", {
+        ...subscription,
+        keys: { p256dh: "bad", auth: "bad" },
+      }),
+    ).rejects.toThrow("Invalid notification keys");
+    for (const statement of [
+      "select * from public.workspace_push_devices",
+      "select * from public.workspace_push_outbox",
+      "select public.workspace_push_jobs()",
+      "select public.workspace_configure_delivery(null,true,true)",
+    ]) {
+      await expect(
+        db.transaction(async (tx) => {
+          await tx.exec("set local role authenticated");
+          await tx.query(statement);
+        }),
+      ).rejects.toThrow("permission denied");
+    }
+    await expect(
+      query("", "select public.workspace_notification_config() as result"),
+    ).rejects.toThrow("Please sign in");
+  });
+  it("claims once per device, retries with a new token, and ignores stale acknowledgements", async () => {
+    await device(alice);
+    const [first] = await jobs();
+    expect(first).toBeDefined();
+    expect(await jobs()).toHaveLength(0);
+    await db.exec(
+      "update public.workspace_push_outbox set attempted_at=now()-interval '16 minutes'",
+    );
+    const [retry] = await jobs();
+    expect(retry.id).toBe(first.id);
+    expect(retry.token).not.toBe(first.token);
+    await db.query("select public.workspace_push_result($1,$2,true)", [
+      first.id,
+      first.token,
+    ]);
+    expect(await device(alice, "status")).toBe(true);
+    await db.query("select public.workspace_push_result($1,$2,false)", [
+      retry.id,
+      retry.token,
+    ]);
+    expect(await jobs()).toHaveLength(0);
+  });
+  it("honours deadline preferences independently from email and suppresses finished work", async () => {
+    await device(alice);
+    await preferences({ ...prefs, overdue: false });
+    expect(await jobs()).toHaveLength(0);
+    await preferences({ ...prefs, onboarded: false });
+    expect(await jobs()).toHaveLength(0);
+    await preferences();
+    expect(await jobs()).toHaveLength(1); // email=false does not disable phone reminders.
+    await db.exec(
+      "update public.workspace_push_outbox set attempted_at=now()-interval '16 minutes'",
+    );
+    await command(alice, "complete_deliverable", { deliverableId, done: true });
+    expect(await jobs()).toHaveLength(0);
+    await command(alice, "complete_deliverable", {
+      deliverableId,
+      done: false,
+    });
+    await db.query(
+      "update public.workspaces set data=jsonb_set(data,'{plan,deliverables,0,archived}','true') where id=$1",
+      [project.id],
+    );
+    expect(await jobs()).toHaveLength(0);
+  });
+  it("uses the member's local calendar day and stops when delivery is disabled", async () => {
+    await device(alice);
+    await db.query(
+      "update public.workspaces set data=jsonb_set(data,'{plan,deliverables,0,dueDate}',to_jsonb((now() at time zone 'Pacific/Kiritimati')::date::text)) where id=$1",
+      [project.id],
+    );
+    await preferences({
+      ...prefs,
+      beforeDays: 0,
+      overdue: false,
+      timezone: "Pacific/Honolulu",
+    });
+    expect(await jobs()).toHaveLength(0);
+    await preferences({
+      ...prefs,
+      beforeDays: 0,
+      overdue: false,
+      timezone: "Pacific/Kiritimati",
+    });
+    await db.exec(
+      "select public.workspace_configure_delivery(null,false,null)",
+    );
+    expect(await jobs()).toHaveLength(0);
+    await db.exec("select public.workspace_configure_delivery(null,true,null)");
+    expect(await jobs()).toHaveLength(1);
+  });
+  it("removes expired devices and their pending jobs", async () => {
+    await device(alice);
+    const [job] = await jobs();
+    await db.query("select public.workspace_push_result($1,$2,true)", [
+      job.id,
+      job.token,
+    ]);
+    expect(await device(alice, "status")).toBe(false);
+    expect(await jobs()).toHaveLength(0);
+  });
+});
+describe("simplified coordination workflow", () => {
+  it("saves an unweighted plan and activates only after everyone agrees", async () => {
+    await command(alice, "save_plan", coordinationPlan);
+    await command(alice, "approve_plan");
+    expect(project.phase).toBe("draft");
+    await command(bob, "approve_plan");
+    expect(project.phase).toBe("active");
+    expect(project.data.plan?.deliverables[0].tasks).toHaveLength(2);
+  });
+  it("resets plan approvals when another teammate joins", async () => {
+    await command(alice, "save_plan", coordinationPlan);
+    await command(alice, "approve_plan");
+    await query(outsider, "select public.workspace_join($1,$2) as result", [
+      project.joinCode,
+      "Chris",
+    ]);
+    expect((await get()).data.plan?.approvals).toEqual([]);
+  });
+  it("protects other members’ tasks while allowing completion and reopening", async () => {
+    await activePlan();
+    await expect(
+      command(bob, "toggle_task", { taskId: task1, done: true }),
+    ).rejects.toThrow("Only the task owner");
+    await command(alice, "toggle_task", { taskId: task1, done: true });
+    expect(project.data.checks?.[task1].done).toBe(true);
+    await command(alice, "toggle_task", { taskId: task1, done: false });
+    expect(project.data.checks?.[task1].done).toBe(false);
+    expect(
+      project.history.filter((e) => e.kind === "toggle_task"),
+    ).toHaveLength(2);
+  });
+  it("attributes deliverable completion and comments to the signed-in member", async () => {
+    await activePlan();
+    await command(bob, "complete_deliverable", { deliverableId, done: true });
+    expect(project.data.completions?.[deliverableId].by).toBe(bob);
+    await command(alice, "add_comment", {
+      deliverableId,
+      text: "References are missing.",
+      authorId: bob,
+    });
+    expect(project.data.comments?.[0].authorId).toBe(alice);
+    await expect(
+      command(outsider, "add_comment", { deliverableId, text: "No access" }),
+    ).rejects.toThrow("not a member");
+  });
+  it("keeps the current plan until all teammates approve a revision", async () => {
+    await activePlan();
+    await command(alice, "save_plan", {
+      ...coordinationPlan,
+      course: "Updated",
+      reason: "Clarify module",
+    });
+    expect(project.data.plan?.course).toBe("MKT1705");
+    await command(alice, "approve_plan");
+    expect(project.data.plan?.course).toBe("MKT1705");
+    await command(bob, "approve_plan");
+    expect(project.data.plan?.course).toBe("Updated");
+    await expect(
+      command(alice, "save_plan", {
+        ...coordinationPlan,
+        deliverables: [],
+        reason: "Delete",
+      }),
+    ).rejects.toThrow("Archive existing");
+  });
+  it("does not reveal contribution accounts until everyone submits", async () => {
+    await activePlan();
+    await command(alice, "open_recap");
+    await command(alice, "submit_account", { note: "I researched the topic." });
+    expect(project.reviews).toBeNull();
+    expect((await get(bob)).myReview).toBeNull();
+    await expect(
+      command(alice, "submit_account", { note: "Again" }),
+    ).rejects.toThrow("already been submitted");
+    await command(bob, "submit_account", { note: "I wrote the report." });
+    expect(project.reviews?.[alice].note).toBe("I researched the topic.");
+    await expect(
+      command(alice, "toggle_task", { taskId: task1, done: true }),
+    ).rejects.toThrow("while the project is active");
+  });
+  it("saves reminders per identity and rejects invalid preference values", async () => {
+    const prefs = {
+      beforeDays: 2,
+      overdue: true,
+      email: true,
+      timezone: "Asia/Singapore",
+      onboarded: true,
+    };
+    await query(alice, "select public.workspace_preferences($1) as result", [
+      JSON.stringify(prefs),
+    ]);
+    expect(
+      await query(bob, "select public.workspace_preferences() as result"),
+    ).toMatchObject({ onboarded: false });
+    await expect(
+      query(alice, "select public.workspace_preferences($1) as result", [
+        JSON.stringify({ ...prefs, timezone: "Not/AZone" }),
+      ]),
+    ).rejects.toThrow("valid reminder");
+  });
+  it("enforces dates and keeps archived task records", async () => {
+    await expect(
+      command(alice, "save_plan", {
+        ...coordinationPlan,
+        deliverables: [
+          { ...coordinationPlan.deliverables[0], dueDate: "2099-01-01" },
+        ],
+      }),
+    ).rejects.toThrow("by the project deadline");
+    await activePlan();
+    await expect(
+      command(alice, "save_plan", {
+        ...coordinationPlan,
+        reason: "Remove",
+        deliverables: [{ ...coordinationPlan.deliverables[0], tasks: [] }],
+      }),
+    ).rejects.toThrow("Archive existing tasks");
+  });
+  it("isolates and deduplicates email reminders, and suppresses completed work", async () => {
+    await activePlan();
+    await db.exec(
+      "create table if not exists auth.users(id uuid primary key,email text)",
+    );
+    await db.query(
+      "insert into auth.users values($1,$2) on conflict(id) do nothing",
+      [alice, "alice@example.com"],
+    );
+    await query(alice, "select public.workspace_preferences($1) as result", [
+      JSON.stringify({
+        beforeDays: 1,
+        overdue: true,
+        email: true,
+        timezone: "Asia/Singapore",
+        onboarded: true,
+      }),
+    ]);
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.exec("set local role authenticated");
+        await tx.query("select public.workspace_email_jobs()");
+      }),
+    ).rejects.toThrow("permission denied");
+    // Only this fixture's project should be selected, independent of earlier fixtures.
+    await db.query("update public.workspaces set phase='closed' where id<>$1", [
+      project.id,
+    ]);
+    const first = await db.query<{ jobs: { id: string; token: string }[] }>(
+      "select public.workspace_email_jobs() as jobs",
+    );
+    expect(first.rows[0].jobs).toHaveLength(1);
+    expect(
+      (
+        await db.query<{ jobs: unknown[] }>(
+          "select public.workspace_email_jobs() as jobs",
+        )
+      ).rows[0].jobs,
+    ).toHaveLength(0);
+    const job = first.rows[0].jobs[0];
+    await db.query("select public.workspace_email_sent($1,$2)", [
+      job.id,
+      job.token,
+    ]);
+    await command(alice, "complete_deliverable", { deliverableId, done: true });
+    expect(
+      (
+        await db.query<{ jobs: unknown[] }>(
+          "select public.workspace_email_jobs() as jobs",
+        )
+      ).rows[0].jobs,
+    ).toHaveLength(0);
+  });
+});
+
+it("lets owners move personal targets without changing the agreed plan", async () => {
+  await activePlan();
+  const version = project.data.plan?.version;
+  await command(alice, "set_task_target", {
+    taskId: task1,
+    date: "2019-12-31",
+  });
+  expect(project.data.targetDates?.[task1]).toBe("2019-12-31");
+  expect(project.data.plan?.version).toBe(version);
+  expect(project.data.planProposal).toBeNull();
+  await expect(
+    command(bob, "set_task_target", { taskId: task1, date: "2019-12-30" }),
+  ).rejects.toThrow("Only the task owner");
+  await expect(
+    command(alice, "set_task_target", { taskId: task1, date: "2020-01-02" }),
+  ).rejects.toThrow("on or before");
+});
+
+it("captures the optional course during creation and includes it on project cards", async () => {
+  const created = await query<Project>(
+    alice,
+    "select public.workspace_create($1,$2,$3,$4) as result",
+    ["Course project", "2030-01-01", "Alice", "  MKT1705 Marketing  "],
+  );
+  expect(created.data.course).toBe("MKT1705 Marketing");
+  const items = await query<{ id: string; course: string }[]>(
+    alice,
+    "select public.workspace_list() as result",
+  );
+  expect(items.find((p) => p.id === created.id)?.course).toBe(
+    "MKT1705 Marketing",
+  );
+  const blank = await query<Project>(
+    alice,
+    "select public.workspace_create($1,$2,$3,$4) as result",
+    ["No course", "2030-01-01", "Alice", "   "],
+  );
+  expect(blank.data.course).toBe("");
+  await expect(
+    query(outsider, "select public.workspace_snapshot($1) as result", [
+      created.id,
+    ]),
+  ).rejects.toThrow("not a member");
+});
+
+const quickTaskId = "30000000-0000-4000-8000-000000000001";
+const quickTask = {
+  id: quickTaskId,
+  deliverableId,
+  title: "Check the bibliography",
+  ownerId: bob,
+  dueDate: "2020-01-01",
+};
+describe("quick tasks inside deliverables", () => {
+  it("adds active tasks immediately without resetting the shared agreement", async () => {
+    await activePlan();
+    const version = project.data.plan!.version,
+      approvals = project.data.plan!.approvals;
+    await command(alice, "add_task", quickTask);
+    expect(project.phase).toBe("active");
+    expect(project.data.plan?.version).toBe(version);
+    expect(project.data.plan?.approvals).toEqual(approvals);
+    expect(project.data.plan?.deliverables[0].tasks.at(-1)).toMatchObject({
+      id: quickTaskId,
+      ownerId: bob,
+    });
+    await expect(
+      command(alice, "toggle_task", { taskId: quickTaskId, done: true }),
+    ).rejects.toThrow("Only the task owner");
+    await command(bob, "toggle_task", { taskId: quickTaskId, done: true });
+    expect(project.data.checks?.[quickTaskId].done).toBe(true);
+  });
+  it("preserves quick tasks when an existing shared change is approved", async () => {
+    await activePlan();
+    await command(alice, "save_plan", {
+      ...coordinationPlan,
+      course: "Revised",
+      reason: "Clarify the course",
+    });
+    await command(alice, "approve_plan");
+    await command(bob, "add_task", quickTask);
+    await command(bob, "approve_plan");
+    expect(
+      project.data.plan?.deliverables[0].tasks.some(
+        (t) => t.id === quickTaskId,
+      ),
+    ).toBe(true);
+  });
+  it("invalidates draft approvals and makes duplicate retries idempotent", async () => {
+    await command(alice, "save_plan", coordinationPlan);
+    await command(alice, "approve_plan");
+    await command(alice, "add_task", quickTask);
+    expect(project.data.plan?.approvals).toEqual([]);
+    const revision = project.revision;
+    await command(alice, "add_task", quickTask);
+    expect(project.revision).toBe(revision);
+    expect(
+      project.data.plan?.deliverables[0].tasks.filter(
+        (t) => t.id === quickTaskId,
+      ),
+    ).toHaveLength(1);
+  });
+  it("rejects outsiders, invalid assignees and dates, and completed deliverables", async () => {
+    await activePlan();
+    await expect(command(outsider, "add_task", quickTask)).rejects.toThrow(
+      "not a member",
+    );
+    await expect(
+      command(alice, "add_task", { ...quickTask, ownerId: outsider }),
+    ).rejects.toThrow("Choose a teammate");
+    await expect(
+      command(alice, "add_task", { ...quickTask, dueDate: "2020-01-02" }),
+    ).rejects.toThrow("on or before");
+    await command(alice, "complete_deliverable", { deliverableId, done: true });
+    await expect(command(alice, "add_task", quickTask)).rejects.toThrow(
+      "Reopen the deliverable",
+    );
+    await command(alice, "open_recap");
+    await expect(command(alice, "add_task", quickTask)).rejects.toThrow(
+      "during recap",
+    );
+  });
+});

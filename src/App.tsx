@@ -1,46 +1,74 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bell,
+  Check,
+  ChevronRight,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Users,
+  X,
+} from "lucide-react";
 import { cloudBackend, supabase } from "./api";
-import { dateLabel, readableError } from "./logic";
-import type { Backend, Member, Project, ProjectSummary } from "./types";
-import { Panel } from "./ui";
+import { readableError } from "./logic";
+import type {
+  Backend,
+  Member,
+  Preferences,
+  Project,
+  ProjectSummary,
+} from "./types";
 import type { Run } from "./ui";
-import { WorkPage } from "./WorkPage";
-import { AgreementPage } from "./AgreementPage";
-import { ReviewPage } from "./ReviewPage";
+import { Modal, Loading, Select } from "./components";
+import { formatDate, reminders } from "./coordination";
+import { Workspace, YouPage } from "./Workspace";
+import { NotificationSettings } from "./NotificationSettings";
+import { disconnectDevice } from "./notifications";
 import "./App.css";
-
 type DemoModule = typeof import("./demo");
+type Overlay = "create" | "join" | "preferences" | "notifications" | null;
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null);
-  const [authReady, setAuthReady] = useState(!supabase);
-  const [demo, setDemo] = useState<DemoModule | null>(null);
-  const [demoIndex, setDemoIndex] = useState(0);
-  const [openingDemo, setOpeningDemo] = useState(false);
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [project, setProject] = useState<Project | null>(null);
-  const [tab, setTab] = useState("work");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(
+  const [session, setSession] = useState<Session | null>(null),
+    [authReady, setAuthReady] = useState(!supabase);
+  const [demo, setDemo] = useState<DemoModule | null>(null),
+    [demoIndex, setDemoIndex] = useState(0),
+    [openingDemo, setOpeningDemo] = useState(false);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]),
+    [project, setProject] = useState<Project | null>(null),
+    [view, setView] = useState("you"),
+    [focusDeliverable, setFocusDeliverable] = useState("");
+  const [busy, setBusy] = useState(false),
+    [loaded, setLoaded] = useState(false),
+    [error, setError] = useState(
+      () =>
+        new URLSearchParams(window.location.hash.slice(1)).get(
+          "error_description",
+        ) ?? "",
+    ),
+    [notice, setNotice] = useState("");
+  const [overlay, setOverlay] = useState<Overlay>(null),
+    [preferences, setPreferences] = useState<Preferences | null>(null);
+  const actor = useMemo(
     () =>
-      new URLSearchParams(window.location.hash.slice(1)).get(
-        "error_description",
-      ) ?? "",
+      demo
+        ? demo.demoMembers[demoIndex]
+        : session
+          ? {
+              id: session.user.id,
+              name: String(
+                session.user.user_metadata.full_name ??
+                  session.user.email?.split("@")[0] ??
+                  "You",
+              ),
+            }
+          : null,
+    [demo, demoIndex, session],
   );
-  const [notice, setNotice] = useState("");
-  const actor = demo
-    ? demo.demoMembers[demoIndex]
-    : session
-      ? {
-          id: session.user.id,
-          name: String(
-            session.user.user_metadata.full_name ??
-              session.user.email?.split("@")[0] ??
-              "You",
-          ),
-        }
-      : null;
   const backend: Backend | null = useMemo(
     () =>
       demo
@@ -50,23 +78,22 @@ export default function App() {
           : null,
     [demo, demoIndex, session],
   );
-
   useEffect(() => {
     if (!supabase) return;
-    let mounted = true;
+    let alive = true;
     supabase.auth
       .getSession()
       .then(({ data, error }) => {
-        if (mounted) {
+        if (alive) {
           setSession(data.session);
           setAuthReady(true);
           if (error) setError(error.message);
         }
       })
       .catch((e) => {
-        if (mounted) {
-          setError(readableError(e));
+        if (alive) {
           setAuthReady(true);
+          setError(readableError(e));
         }
       });
     const { data } = supabase.auth.onAuthStateChange((_event, next) => {
@@ -74,23 +101,42 @@ export default function App() {
       setAuthReady(true);
     });
     return () => {
-      mounted = false;
+      alive = false;
       data.subscription.unsubscribe();
     };
   }, []);
+  const load = useCallback(async () => {
+    if (!backend) return;
+    const [items, prefs] = await Promise.all([
+      backend.list(),
+      backend.preferences(),
+    ]);
+    setProjects(items);
+    setPreferences(prefs);
+    setLoaded(true);
+  }, [backend]);
   useEffect(() => {
     let cancelled = false;
-    // Synchronize the view with the selected external identity/backend.
     void Promise.resolve().then(async () => {
       if (cancelled) return;
-      setProjects([]);
       setProject(null);
+      setProjects([]);
+      setPreferences(null);
+      setOverlay(null);
+      setLoaded(false);
+      setError("");
       if (!backend) return;
       setBusy(true);
-      setError("");
       try {
-        const items = await backend.list();
-        if (!cancelled) setProjects(items);
+        const [items, prefs] = await Promise.all([
+          backend.list(),
+          backend.preferences(),
+        ]);
+        if (!cancelled) {
+          setProjects(items);
+          setPreferences(prefs);
+          setLoaded(true);
+        }
       } catch (e) {
         if (!cancelled) setError(readableError(e));
       } finally {
@@ -102,35 +148,84 @@ export default function App() {
     };
   }, [backend]);
   const projectId = project?.id;
+  const openedLink = useRef("");
   useEffect(() => {
-    if (!backend || !projectId) return;
+    if (!backend || !loaded || !actor || demo) return;
+    const id = new URLSearchParams(window.location.search).get("project");
+    if (!id || !/^[0-9a-f-]{36}$/.test(id)) return;
+    const key = `${actor.id}/${id}`;
+    if (openedLink.current === key) return;
     let cancelled = false;
-    const interval = window.setInterval(() => {
+    void backend
+      .get(id)
+      .then((next) => {
+        if (cancelled) return;
+        openedLink.current = key;
+        setProject(next);
+        setView("overview");
+        setOverlay(null);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          openedLink.current = key;
+          setError(readableError(e));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [backend, loaded, actor, demo]);
+  useEffect(() => {
+    if (!projectId || view !== "overview") return;
+    const id = focusDeliverable || window.location.hash.slice(1);
+    if (!/^deliverable-[0-9a-f-]{36}$/.test(id)) return;
+    const frame = requestAnimationFrame(() =>
+      document.getElementById(id)?.scrollIntoView({ block: "start" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [projectId, view, focusDeliverable]);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (
+        !cancelled &&
+        new URLSearchParams(window.location.search).get("demo") === "1"
+      )
+        void startDemo();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!backend) return;
+    let cancelled = false;
+    const interval = window.setInterval(async () => {
       if (document.visibilityState !== "visible" || busy) return;
-      backend
-        .get(projectId)
-        .then((next) => {
-          if (!cancelled)
+      try {
+        const [items, next] = await Promise.all([
+          backend.list(),
+          projectId ? backend.get(projectId) : Promise.resolve(null),
+        ]);
+        if (!cancelled) {
+          setProjects(items);
+          if (next)
             setProject((current) =>
               current?.id === next.id && current.revision !== next.revision
                 ? next
                 : current,
             );
-        })
-        .catch(() => {
-          if (!cancelled)
-            setNotice(
-              "Could not refresh. Your saved work is safe; use Refresh to reconnect.",
-            );
-        });
+        }
+      } catch {
+        if (!cancelled) setNotice("Updates paused. Refresh to reconnect.");
+      }
     }, 8000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
   }, [backend, projectId, busy]);
-
-  async function openProject(id: string) {
+  async function openProject(id: string, deliverableId?: string) {
     if (!backend) return;
     setBusy(true);
     setError("");
@@ -138,7 +233,9 @@ export default function App() {
     try {
       const next = await backend.get(id);
       setProject(next);
-      setTab(next.phase === "draft" ? "agreement" : "work");
+      setView(deliverableId || next.phase === "draft" ? "overview" : "you");
+      setFocusDeliverable(deliverableId ? `deliverable-${deliverableId}` : "");
+      setOverlay(null);
     } catch (e) {
       setError(readableError(e));
     } finally {
@@ -159,7 +256,7 @@ export default function App() {
             payload,
           ),
         );
-        setNotice("Saved.");
+        setNotice("Saved");
         return true;
       } catch (e) {
         setError(readableError(e));
@@ -167,7 +264,7 @@ export default function App() {
           try {
             setProject(await backend.get(project.id));
           } catch {
-            /* Preserve the original error. */
+            /* Keep original error. */
           }
         }
         return false;
@@ -186,7 +283,7 @@ export default function App() {
       setDemoIndex(0);
       setDemo(module);
     } catch (e) {
-      setError(`Could not open the local demo: ${readableError(e)}`);
+      setError(readableError(e));
     } finally {
       setOpeningDemo(false);
     }
@@ -194,391 +291,642 @@ export default function App() {
   async function signIn() {
     if (!supabase) return;
     setBusy(true);
-    setError("");
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: window.location.origin + "/" },
-    });
-    if (error) {
-      setError(error.message);
+    try {
+      const returnTo = new URL("/", window.location.origin);
+      const id = new URLSearchParams(window.location.search).get("project");
+      if (id && /^[0-9a-f-]{36}$/.test(id)) {
+        returnTo.searchParams.set("project", id);
+        returnTo.searchParams.set("view", "overview");
+        if (/^#deliverable-[0-9a-f-]{36}$/.test(window.location.hash))
+          returnTo.hash = window.location.hash;
+      }
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: returnTo.href },
+      });
+      if (error) throw error;
+    } catch (e) {
+      setError(readableError(e));
       setBusy(false);
     }
   }
   async function exit() {
     if (demo) {
       setDemo(null);
-      setProject(null);
       return;
     }
     if (supabase) {
+      if (backend) await disconnectDevice(backend).catch(() => undefined);
       const { error } = await supabase.auth.signOut();
       if (error) setError(error.message);
     }
   }
-  function allProjects() {
+  function home() {
     setProject(null);
     setNotice("");
-    if (backend)
-      backend
-        .list()
-        .then(setProjects)
-        .catch((e) => setError(readableError(e)));
+    setError("");
+    setOverlay(null);
+    if (backend) void load().catch((e) => setError(readableError(e)));
   }
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      await load();
+      if (project && backend) setProject(await backend.get(project.id));
+      setNotice("Up to date");
+    } catch (e) {
+      setError(readableError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const alerts = preferences ? reminders(projects, preferences) : [],
+    onboard = !!actor && !!preferences && !preferences.onboarded;
   return (
     <>
       <header className="app-header">
         <div className="header-inner">
-          <button className="brand" onClick={allProjects}>
-            <span className="brand-mark">g</span>groupwork
-            <span className="tag">MVP</span>
+          <button
+            className="brand"
+            onClick={home}
+            aria-label="Cock-A-Do projects"
+          >
+            <span className="brand-mark">
+              <img src="/mascot-peek.png" alt="" />
+            </span>
+            Cock-A-Do
           </button>
           {actor && (
-            <div className="identity">
-              <span>{actor.name}</span>
-              {!demo && (
-                <button
-                  className="text-button"
-                  disabled={openingDemo || busy}
-                  onClick={startDemo}
-                >
-                  {openingDemo ? "Opening demo…" : "Try demo"}
-                </button>
-              )}
-              <button className="text-button" onClick={exit} disabled={busy}>
-                {demo ? "Exit demo" : "Sign out"}
+            <div className="header-actions">
+              <button
+                className="icon-button notification-button"
+                aria-label={`Reminders${alerts.length ? `, ${alerts.length} upcoming` : ""}`}
+                onClick={() => setOverlay("notifications")}
+              >
+                <Bell />
+                {alerts.length > 0 && <span className="notification-dot" />}
+              </button>
+              <button
+                className="icon-button"
+                aria-label="Account and preferences"
+                onClick={() => setOverlay("preferences")}
+              >
+                <Settings2 />
               </button>
             </div>
           )}
         </div>
       </header>
       {demo && (
-        <div className="demo-banner">
-          <div>
-            <strong>Local demo</strong> · Stored in this browser, separate from
-            real team projects. Switch members to try approvals. The sample
-            deadline is in the past so you can test the final review.
-          </div>
-          <label>
-            Acting as{" "}
-            <select
+        <aside className="demo-banner">
+          <span className="small">
+            Demo <span className="muted">Saved on this device</span>
+          </span>
+          <label className="demo-switch">
+            Viewing as
+            <Select
               aria-label="Demo team member"
               value={demoIndex}
               disabled={busy}
-              onChange={(e) => {
-                setDemoIndex(Number(e.target.value));
-                setProject(null);
-                setNotice("");
-              }}
+              onChange={(e) => setDemoIndex(Number(e.target.value))}
             >
               {demo.demoMembers.map((m, i) => (
-                <option key={m.id} value={i}>
+                <option value={i} key={m.id}>
                   {m.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
-        </div>
+          <button className="text-button" onClick={exit} disabled={busy}>
+            Exit
+          </button>
+        </aside>
       )}
       <main className="container">
         {error && (
-          <div role="alert" className="message error">
-            {error}
-            <button aria-label="Dismiss error" onClick={() => setError("")}>
-              ×
-            </button>
-          </div>
-        )}
-        {notice && (
-          <div role="status" className="message notice">
-            {notice}
+          <div className="message error" role="alert">
+            <span>{error}</span>
             <button
-              aria-label="Dismiss notification"
-              onClick={() => setNotice("")}
+              className="icon-button"
+              aria-label="Dismiss error"
+              onClick={() => setError("")}
             >
-              ×
+              <X />
             </button>
           </div>
         )}
+        <div className="save-status" role="status">
+          {busy && project ? "Saving…" : notice}
+        </div>
         {!authReady ? (
-          <p role="status">Checking sign-in…</p>
+          <Loading label="Checking sign-in…" />
         ) : !actor || !backend ? (
-          <section className="welcome panel">
-            <div className="eyebrow">For student project teams</div>
+          <section className="welcome">
+            <div className="welcome-art">
+              <img
+                src="/mascot-full.png"
+                alt="Cock-A-Do cockatiel in a pink checkered shirt"
+              />
+            </div>
+            <span className="eyebrow">A little less group-project chaos</span>
             <h1>
-              Agree on the work.
+              Get your team
               <br />
-              Keep the team in sync.
+              on the same page.
             </h1>
-            <p>
-              One place for deliverables, project links and a contribution
-              review everyone can agree on.
-            </p>
-            <div className="button-row">
+            <p>One shared plan. Clear next steps.</p>
+            <div className="welcome-actions">
               <button
                 className="primary"
                 disabled={!supabase || busy}
                 onClick={signIn}
               >
-                Continue with Google
+                Continue with Google <ArrowRight />
               </button>
               <button disabled={openingDemo} onClick={startDemo}>
-                {openingDemo ? "Opening local demo…" : "Try the local demo"}
+                {openingDemo ? "Opening demo…" : "Explore the demo"}
               </button>
             </div>
-            {!supabase && (
-              <p className="muted small">
-                Team sign-in isn’t available in this preview. You can explore
-                the full workflow in the local demo.
-              </p>
-            )}
-            <ol className="welcome-steps">
-              <li>
-                <strong>Agree</strong>
-                <span>Set deliverables, owners and workload together.</span>
-              </li>
-              <li>
-                <strong>Work</strong>
-                <span>Keep updates and resources in one place.</span>
-              </li>
-              <li>
-                <strong>Review</strong>
-                <span>
-                  Compare contributions and agree on the final report.
-                </span>
-              </li>
-            </ol>
           </section>
         ) : !project ? (
           <>
-            <div className="page-heading">
+            <div className="home-heading">
               <div>
-                <div className="eyebrow">Your workspace</div>
+                <span className="eyebrow">Your workspace</span>
                 <h1>Projects</h1>
-                <p className="muted">
-                  Start with a shared agreement. Keep everyday updates simple.
-                </p>
               </div>
-              {busy && <span role="status">Loading…</span>}
+              <button
+                className="icon-button"
+                disabled={busy}
+                onClick={refresh}
+                aria-label="Refresh projects"
+              >
+                <RefreshCw />
+              </button>
             </div>
-            <div className="project-list">
-              {projects.map((p) => (
-                <button
-                  className="project-tile"
-                  key={p.id}
-                  onClick={() => openProject(p.id)}
-                  disabled={busy}
-                >
-                  <span className={`badge ${p.phase}`}>{p.phase}</span>
-                  <strong>{p.name}</strong>
-                  <span className="muted">Due {dateLabel(p.dueDate)}</span>
-                  <span>Open project →</span>
-                </button>
-              ))}
-            </div>
-            {!projects.length && !busy && (
-              <p className="empty">
-                No projects yet. Create one or join your team using its invite
-                code.
-              </p>
+            {!loaded ? (
+              busy ? (
+                <Loading />
+              ) : (
+                <div className="empty">
+                  <p>Couldn’t load your projects.</p>
+                  <button onClick={refresh}>Try again</button>
+                </div>
+              )
+            ) : (
+              <>
+                <div className="project-list">
+                  {projects.map((p) => (
+                    <button
+                      key={p.id}
+                      className="project-tile"
+                      disabled={busy}
+                      onClick={() => openProject(p.id)}
+                    >
+                      <span className="project-tile-top">
+                        {p.course ? (
+                          <span className="course-chip">{p.course}</span>
+                        ) : (
+                          <time className="project-due">
+                            Due {formatDate(p.dueDate)}
+                          </time>
+                        )}
+                        <ChevronRight />
+                      </span>
+                      <h2>{p.name}</h2>
+                      {p.phase === "draft" ? (
+                        <span className="small muted">Continue team setup</span>
+                      ) : p.phase === "review" || p.phase === "closed" ? (
+                        <span className="small muted">
+                          {p.phase === "closed"
+                            ? "Project complete"
+                            : "View your tasks"}
+                        </span>
+                      ) : (
+                        <div className="upcoming-list">
+                          {(p.upcoming ?? []).slice(0, 2).map((d) => (
+                            <div key={d.id}>
+                              <span>{d.title}</span>
+                              <time>{formatDate(d.dueDate)}</time>
+                            </div>
+                          ))}
+                          {!p.upcoming?.length && (
+                            <span className="small muted">
+                              {p.upcoming
+                                ? "All deliverables marked done"
+                                : `Project due ${formatDate(p.dueDate)}`}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                {!projects.length && (
+                  <div className="empty home-empty">
+                    <img src="/mascot-peek.png" alt="" />
+                    <h2>Your first project starts here.</h2>
+                    <p>Create a space or join your team.</p>
+                  </div>
+                )}
+                <div className="home-actions">
+                  <button
+                    className="primary"
+                    onClick={() => setOverlay("create")}
+                    disabled={busy}
+                  >
+                    <Plus />
+                    Create project
+                  </button>
+                  <button onClick={() => setOverlay("join")} disabled={busy}>
+                    <Users />
+                    Join project
+                  </button>
+                </div>
+              </>
             )}
-            <fieldset disabled={busy}>
-              <div className="two-col">
-                <ProjectEntry
-                  key={`create-${actor.id}`}
-                  kind="create"
-                  backend={backend}
-                  actor={actor}
-                  onResult={(p) => {
-                    setProject(p);
-                    setTab("agreement");
-                  }}
-                  onError={setError}
-                  setBusy={setBusy}
-                />
-                <ProjectEntry
-                  key={`join-${actor.id}`}
-                  kind="join"
-                  backend={backend}
-                  actor={actor}
-                  onResult={(p) => {
-                    setProject(p);
-                    setTab(p.phase === "draft" ? "agreement" : "work");
-                  }}
-                  onError={setError}
-                  setBusy={setBusy}
-                />
-              </div>
-            </fieldset>
           </>
         ) : (
           <>
-            <div className="page-heading">
+            <button className="back-link" onClick={home} disabled={busy}>
+              <ArrowLeft />
+              Projects
+            </button>
+            <section className="project-hero">
               <div>
-                <button className="text-button" onClick={allProjects}>
-                  ← All projects
-                </button>
+                <div className="hero-kicker">
+                  {(project.data.course ?? project.data.plan?.course) && (
+                    <span className="course-chip">
+                      {project.data.course ?? project.data.plan?.course}
+                    </span>
+                  )}
+                  <span>Due {formatDate(project.dueDate)}</span>
+                </div>
                 <h1>{project.name}</h1>
-                <div className="project-meta">
-                  <span className={`badge ${project.phase}`}>
-                    {project.phase === "draft"
-                      ? "Agreeing on scope"
-                      : project.phase === "active"
-                        ? "Project active"
-                        : project.phase === "review"
-                          ? "Final review"
-                          : "Review complete"}
+                <div className="team-line">
+                  <span className="avatars">
+                    {project.members.map((m) => (
+                      <span key={m.id}>
+                        {m.id === actor.id ? "Y" : m.name.charAt(0)}
+                      </span>
+                    ))}
                   </span>
-                  <span>Due {dateLabel(project.dueDate)}</span>
-                  <span>{project.members.map((m) => m.name).join(" · ")}</span>
+                  <span>
+                    {project.members
+                      .map((m) => (m.id === actor.id ? "You" : m.name))
+                      .join(", ")}
+                  </span>
                 </div>
               </div>
-              <button
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    setProject(await backend.get(project.id));
-                    setNotice("Up to date.");
-                  } catch (e) {
-                    setError(readableError(e));
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                {busy ? "Saving…" : "Refresh"}
-              </button>
-            </div>
-            <nav className="tabs" aria-label="Project sections">
-              {[
-                ["work", "Work & links"],
-                ["agreement", "Team agreement"],
-                ["review", "Final review"],
-              ].map(([id, label]) => (
-                <button
-                  key={id}
-                  aria-current={tab === id ? "page" : undefined}
-                  onClick={() => {
-                    setTab(id);
-                    setNotice("");
-                  }}
-                >
-                  {label}
-                  {id === "agreement" && project.data.proposal && (
-                    <span className="dot" aria-label="Pending amendment" />
-                  )}
-                </button>
-              ))}
-            </nav>
-            <fieldset disabled={busy} className="workspace-body">
-              {tab === "work" && (
-                <WorkPage
+              <img src="/mascot-peek.png" alt="" />
+            </section>
+            {(project.phase !== "draft" || project.data.plan) && (
+              <nav className="project-nav" aria-label="Project views">
+                {[
+                  ["you", "You"],
+                  ["overview", "Overview"],
+                ].map(([id, label]) => (
+                  <button
+                    key={id}
+                    aria-current={view === id ? "page" : undefined}
+                    onClick={() => setView(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </nav>
+            )}
+            <fieldset disabled={busy} aria-busy={busy}>
+              {view === "you" &&
+              (project.phase !== "draft" || project.data.plan) ? (
+                <YouPage
                   project={project}
                   actor={actor}
                   run={run}
-                  goAgreement={() => setTab("agreement")}
+                  key={`you-${project.id}-${actor.id}`}
+                  onOverview={() => setView("overview")}
+                />
+              ) : (
+                <Workspace
+                  project={project}
+                  actor={actor}
+                  run={run}
+                  key={project.id}
                 />
               )}
-              {tab === "agreement" && (
-                <AgreementPage project={project} actor={actor} run={run} />
-              )}
-              {tab === "review" && (
-                <ReviewPage project={project} actor={actor} run={run} />
-              )}
             </fieldset>
-            <p className="footer-note">
-              Shared changes refresh automatically every 8 seconds. Statuses and
-              links need no team approval.
-            </p>
           </>
         )}
       </main>
+      {actor && backend && (overlay === "create" || overlay === "join") && (
+        <Modal
+          title={overlay === "create" ? "Create a project" : "Join your team"}
+          onClose={() => setOverlay(null)}
+          locked={busy}
+        >
+          <ProjectEntry
+            kind={overlay}
+            actor={actor}
+            backend={backend}
+            onResult={(p) => {
+              setProject(p);
+              setView(p.phase === "draft" ? "overview" : "you");
+              setOverlay(null);
+            }}
+            setBusy={setBusy}
+          />
+        </Modal>
+      )}
+      {actor && backend && (overlay === "preferences" || onboard) && (
+        <Modal
+          title={onboard ? "Make reminders work for you" : "Your preferences"}
+          onClose={() => setOverlay(null)}
+          locked={onboard || busy}
+        >
+          {preferences ? (
+            <PreferencesForm
+              key={actor.id}
+              value={preferences}
+              demo={!!demo}
+              backend={backend}
+              onSave={async (value) => {
+                const next = await backend.preferences(value);
+                setPreferences(next);
+                setOverlay(null);
+                setNotice("Preferences saved");
+              }}
+            />
+          ) : (
+            <p className="small muted">
+              Reminder preferences are temporarily unavailable.
+            </p>
+          )}
+          {!onboard && (
+            <div className="account-actions">
+              <span className="small muted">{actor.name}</span>
+              {!demo && (
+                <button
+                  className="text-button"
+                  disabled={openingDemo}
+                  onClick={() => {
+                    setOverlay(null);
+                    void startDemo();
+                  }}
+                >
+                  Explore demo
+                </button>
+              )}
+              <button className="text-button" onClick={exit}>
+                <LogOut />
+                {demo ? "Exit demo" : "Sign out"}
+              </button>
+            </div>
+          )}
+        </Modal>
+      )}
+      {overlay === "notifications" && (
+        <Modal title="Reminders" onClose={() => setOverlay(null)}>
+          {alerts.length ? (
+            <div className="reminder-list">
+              {alerts.map((a) => (
+                <button
+                  key={`${a.projectId}-${a.id}`}
+                  onClick={() => openProject(a.projectId, a.id)}
+                >
+                  <span className="small muted">{a.projectName}</span>
+                  <strong>{a.title}</strong>
+                  <span className="small">
+                    {a.overdue ? "Overdue" : "Due"} {formatDate(a.dueDate)}
+                  </span>
+                  <ChevronRight />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="empty">
+              <Check />
+              <h3>You’re all caught up.</h3>
+              <p>No deliverables need a reminder right now.</p>
+            </div>
+          )}
+          <button
+            className="text-button"
+            onClick={() => setOverlay("preferences")}
+          >
+            Reminder preferences
+          </button>
+        </Modal>
+      )}
     </>
   );
 }
 function ProjectEntry({
   kind,
-  backend,
   actor,
+  backend,
   onResult,
-  onError,
   setBusy,
 }: {
   kind: "create" | "join";
-  backend: Backend;
   actor: Member;
+  backend: Backend;
   onResult: (p: Project) => void;
-  onError: (s: string) => void;
   setBusy: (v: boolean) => void;
 }) {
   const [name, setName] = useState(""),
+    [course, setCourse] = useState(""),
     [due, setDue] = useState(""),
-    [display, setDisplay] = useState(actor.name);
+    [display, setDisplay] = useState(actor.name),
+    [saving, setSaving] = useState(false),
+    [error, setError] = useState("");
   async function submit(e: FormEvent) {
     e.preventDefault();
-    onError("");
-    if (kind === "create" && !due) {
-      onError("Choose a project deadline.");
-      return;
-    }
+    setSaving(true);
     setBusy(true);
+    setError("");
     try {
       onResult(
         kind === "create"
-          ? await backend.create(name, due, display)
+          ? await backend.create(name, due, display, course)
           : await backend.join(name, display),
       );
     } catch (e) {
-      onError(readableError(e));
+      setError(readableError(e));
     } finally {
+      setSaving(false);
       setBusy(false);
     }
   }
   return (
-    <Panel title={kind === "create" ? "Create a project" : "Join your team"}>
-      <form onSubmit={submit}>
+    <form onSubmit={submit}>
+      <fieldset disabled={saving}>
         <label>
           Your name
           <input
-            value={display}
-            onChange={(e) => setDisplay(e.target.value)}
             required
             maxLength={60}
             autoComplete="name"
+            value={display}
+            onChange={(e) => setDisplay(e.target.value)}
           />
         </label>
         <label>
           {kind === "create" ? "Project name" : "Invite code"}
           <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
+            autoFocus
             required
             maxLength={kind === "create" ? 100 : 64}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             placeholder={
               kind === "create"
-                ? "e.g. Consumer behaviour project"
-                : "Paste the code from your teammate"
+                ? "e.g. Marketing project"
+                : "Paste your team’s code"
             }
           />
         </label>
         {kind === "create" && (
           <label>
-            Project deadline
+            Course name <span className="muted">optional</span>
             <input
-              type="date"
-              value={due}
-              onChange={(e) => setDue(e.target.value)}
-              required
+              maxLength={60}
+              value={course}
+              onChange={(e) => setCourse(e.target.value)}
+              placeholder="e.g. MKT1705 Marketing"
             />
-            <span className="help">
-              Final surveys open after this date, using UTC.
-            </span>
           </label>
         )}
-        <button className="primary">
-          {kind === "create" ? "Create project" : "Join project"}
+        {kind === "create" && (
+          <label>
+            Project deadline
+            <input
+              required
+              type="date"
+              value={due}
+              onInput={(e) => setDue(e.currentTarget.value)}
+              onChange={(e) => setDue(e.target.value)}
+            />
+          </label>
+        )}
+        {error && (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        )}
+        <button className="primary full-width">
+          {saving
+            ? "Opening…"
+            : kind === "create"
+              ? "Create project"
+              : "Join project"}
+          <ArrowRight />
         </button>
-      </form>
-    </Panel>
+      </fieldset>
+    </form>
+  );
+}
+function PreferencesForm({
+  value,
+  onSave,
+  demo,
+  backend,
+}: {
+  value: Preferences;
+  onSave: (v: Preferences) => Promise<void>;
+  demo: boolean;
+  backend: Backend;
+}) {
+  const [prefs, setPrefs] = useState(value),
+    [saving, setSaving] = useState(false),
+    [error, setError] = useState("");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    try {
+      await onSave({ ...prefs, onboarded: true });
+    } catch (e) {
+      setError(readableError(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <form onSubmit={submit}>
+      <p className="muted small">
+        Set once for all your projects. You can change this any time.
+      </p>
+      <fieldset disabled={saving}>
+        <label>
+          Remind me
+          <Select
+            value={prefs.beforeDays}
+            onChange={(e) =>
+              setPrefs({ ...prefs, beforeDays: Number(e.target.value) })
+            }
+          >
+            <option value={0}>On the deadline</option>
+            <option value={1}>1 day before</option>
+            <option value={2}>2 days before</option>
+            <option value={3}>3 days before</option>
+          </Select>
+        </label>
+        <label className="switch-label">
+          Follow up on overdue deliverables
+          <input
+            type="checkbox"
+            checked={prefs.overdue}
+            onChange={(e) => setPrefs({ ...prefs, overdue: e.target.checked })}
+          />
+        </label>
+        <label className="switch-label">
+          Email me reminders too
+          <input
+            type="checkbox"
+            checked={prefs.email}
+            onChange={(e) => setPrefs({ ...prefs, email: e.target.checked })}
+          />
+        </label>
+        <label>
+          Time zone
+          <Select
+            value={prefs.timezone}
+            onChange={(e) => setPrefs({ ...prefs, timezone: e.target.value })}
+          >
+            {Array.from(
+              new Set([
+                prefs.timezone,
+                "Asia/Singapore",
+                "Asia/Kuala_Lumpur",
+                "Asia/Hong_Kong",
+                "Asia/Kolkata",
+                "Europe/London",
+                "America/New_York",
+                "America/Los_Angeles",
+                "Australia/Sydney",
+                "UTC",
+              ]),
+            ).map((z) => (
+              <option key={z}>{z}</option>
+            ))}
+          </Select>
+        </label>
+        <NotificationSettings backend={backend} demo={demo} />
+        {error && (
+          <p role="alert" className="field-error">
+            {error}
+          </p>
+        )}
+        <button className="primary full-width">
+          {saving
+            ? "Saving…"
+            : value.onboarded
+              ? "Save preferences"
+              : "Let’s go"}
+          <ArrowRight />
+        </button>
+      </fieldset>
+    </form>
   );
 }

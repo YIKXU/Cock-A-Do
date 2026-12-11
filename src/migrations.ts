@@ -23,6 +23,10 @@ export async function applyLocalMigrations(db: PGlite): Promise<void> {
   if (authCheck.rows.length === 0) {
     await db.exec(mockAuthSql);
   }
+  // Supabase supplies this role. The browser-local Postgres needs its equivalent.
+  await db.exec(
+    "do $$ begin if not exists(select 1 from pg_roles where rolname='service_role') then create role service_role; end if; end $$;",
+  );
 
   await db.exec(`
     create schema if not exists _local_migrations;

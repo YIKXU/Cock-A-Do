@@ -1,0 +1,3 @@
+[functions.deadline-reminders]
+# This server-only scheduled endpoint verifies x-reminder-secret itself.
+verify_jwt = false

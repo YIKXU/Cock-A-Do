@@ -73,6 +73,13 @@ export type Project = {
     snapshot: unknown;
   }[];
   data: {
+    course?: string;
+    plan?: TeamPlan;
+    planProposal?: TeamPlan | null;
+    checks?: Record<string, Completion>;
+    targetDates?: Record<string, string>;
+    completions?: Record<string, Completion>;
+    comments?: ProjectComment[];
     agreement: Agreement;
     active: Agreement | null;
     proposal: Agreement | null;
@@ -82,10 +89,73 @@ export type Project = {
     final: Final | null;
   };
 };
-export type ProjectSummary = Pick<Project, "id" | "name" | "dueDate" | "phase">;
+export type Commitment = {
+  id: string;
+  title: string;
+  ownerId: string;
+  dueDate: string;
+  archived: boolean;
+};
+export type Deliverable = {
+  id: string;
+  title: string;
+  criteria: string;
+  dueDate: string;
+  archived: boolean;
+  tasks: Commitment[];
+};
+export type TeamPlan = {
+  version: number;
+  course: string;
+  expectations: string;
+  deliverables: Deliverable[];
+  approvals: string[];
+  authorId?: string;
+  reason?: string;
+};
+export type Completion = { done: boolean; by: string; at: string };
+export type ProjectComment = {
+  id: string;
+  deliverableId: string;
+  text: string;
+  authorId: string;
+  at: string;
+};
+export type Preferences = {
+  beforeDays: number;
+  overdue: boolean;
+  email: boolean;
+  timezone: string;
+  onboarded: boolean;
+};
+export type Upcoming = { id: string; title: string; dueDate: string };
+export type NotificationConfig = {
+  publicKey: string;
+  pushReady: boolean;
+  emailReady: boolean;
+};
+export type DeviceSubscription = {
+  endpoint: string;
+  keys?: { p256dh?: string; auth?: string };
+};
+export type ProjectSummary = Pick<
+  Project,
+  "id" | "name" | "dueDate" | "phase"
+> & { upcoming?: Upcoming[]; course?: string };
 export interface Backend {
+  notificationConfig(): Promise<NotificationConfig>;
+  pushDevice(
+    action: "save" | "remove" | "status",
+    subscription: DeviceSubscription,
+  ): Promise<boolean>;
+  preferences(value?: Preferences): Promise<Preferences>;
   list(): Promise<ProjectSummary[]>;
-  create(name: string, due: string, memberName: string): Promise<Project>;
+  create(
+    name: string,
+    due: string,
+    memberName: string,
+    course?: string,
+  ): Promise<Project>;
   join(code: string, memberName: string): Promise<Project>;
   get(id: string): Promise<Project>;
   command(

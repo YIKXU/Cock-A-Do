@@ -2,7 +2,13 @@
 // Identity switching exists ONLY in this explicitly selected demo backend.
 import { PGlite } from "@electric-sql/pglite";
 import { applyLocalMigrations, mockAuthSql as mockAuth } from "./migrations";
-import type { Backend, Member, Project, ProjectSummary } from "./types";
+import type {
+  Backend,
+  Member,
+  Preferences,
+  Project,
+  ProjectSummary,
+} from "./types";
 
 export { mockAuth };
 
@@ -38,15 +44,28 @@ export function demoBackend(member: Member): Backend {
     return operation;
   }
   return {
+    notificationConfig: async () => ({
+      publicKey: "",
+      pushReady: false,
+      emailReady: false,
+    }),
+    pushDevice: async () => {
+      throw new Error("Phone notifications are not sent in the demo.");
+    },
+    preferences: (value) =>
+      query<Preferences>("select public.workspace_preferences($1) as result", [
+        value ? JSON.stringify(value) : null,
+      ]),
     list: () =>
       query<ProjectSummary[]>("select public.workspace_list() as result"),
     get: (id) =>
       query<Project>("select public.workspace_snapshot($1) as result", [id]),
-    create: (name, due, memberName) =>
-      query<Project>("select public.workspace_create($1,$2,$3) as result", [
+    create: (name, due, memberName, course = "") =>
+      query<Project>("select public.workspace_create($1,$2,$3,$4) as result", [
         name,
         due,
         memberName,
+        course,
       ]),
     join: (code, memberName) =>
       query<Project>("select public.workspace_join($1,$2) as result", [
@@ -64,34 +83,89 @@ export function demoBackend(member: Member): Backend {
 }
 export async function prepareDemo() {
   const me = demoBackend(demoMembers[0]);
-  if ((await me.list()).some((project) => project.phase !== "closed")) return;
+  if ((await me.list()).some((project) => project.name === "Marketing project"))
+    return;
   const deadline = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-  let project = await me.create("Student research project", deadline, "You");
+  let project = await me.create(
+    "Marketing project",
+    deadline,
+    "You",
+    "MKT1705",
+  );
   const sam = demoBackend(demoMembers[1]);
   await sam.join(project.joinCode, "Sam");
   project = await me.get(project.id);
-  await me.command(project, "save_agreement", {
-    expectations:
-      "Flag blockers early. Keep work links here. Discuss changes before changing the workload.",
-    tasks: [
+  const reportId = crypto.randomUUID(),
+    slidesId = crypto.randomUUID();
+  const findingsId = crypto.randomUUID(),
+    draftId = crypto.randomUUID();
+  project = await me.command(project, "save_plan", {
+    course: "MKT1705",
+    expectations: "Flag blockers early. Keep shared links and decisions here.",
+    deliverables: [
       {
-        id: crypto.randomUUID(),
-        title: "Research summary",
-        criteria: "Summarise three credible sources and link the notes.",
-        ownerId: demoMembers[0].id,
-        weight: 60,
+        id: reportId,
+        title: "Research report",
+        criteria: "Final report with sources checked.",
         dueDate: deadline,
         archived: false,
+        tasks: [
+          {
+            id: findingsId,
+            title: "Review findings",
+            ownerId: demoMembers[0].id,
+            dueDate: deadline,
+            archived: false,
+          },
+          {
+            id: draftId,
+            title: "Draft report",
+            ownerId: demoMembers[1].id,
+            dueDate: deadline,
+            archived: false,
+          },
+          {
+            id: crypto.randomUUID(),
+            title: "Check citations",
+            ownerId: demoMembers[0].id,
+            dueDate: deadline,
+            archived: false,
+          },
+        ],
       },
       {
-        id: crypto.randomUUID(),
-        title: "Presentation slides",
-        criteria: "Create five slides using the agreed research.",
-        ownerId: demoMembers[1].id,
-        weight: 40,
+        id: slidesId,
+        title: "Slide deck",
+        criteria: "Slides ready to present.",
         dueDate: deadline,
         archived: false,
+        tasks: [
+          {
+            id: crypto.randomUUID(),
+            title: "Outline the story",
+            ownerId: demoMembers[0].id,
+            dueDate: deadline,
+            archived: false,
+          },
+          {
+            id: crypto.randomUUID(),
+            title: "Design slides",
+            ownerId: demoMembers[1].id,
+            dueDate: deadline,
+            archived: false,
+          },
+        ],
       },
     ],
+  });
+  project = await me.command(project, "approve_plan");
+  project = await sam.command(project, "approve_plan");
+  project = await sam.command(project, "toggle_task", {
+    taskId: draftId,
+    done: true,
+  });
+  await sam.command(project, "add_comment", {
+    deliverableId: reportId,
+    text: "Report draft is ready. Please check the findings before I finalise it.",
   });
 }

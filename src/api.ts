@@ -14,13 +14,22 @@ async function rpc<T>(name: string, params = {}): Promise<T> {
   return data as T;
 }
 export const cloudBackend: Backend = {
+  notificationConfig: () => rpc("workspace_notification_config"),
+  pushDevice: (action, subscription) =>
+    rpc("workspace_push_device", {
+      p_action: action,
+      p_subscription: subscription,
+    }),
+  preferences: (value) =>
+    rpc("workspace_preferences", { p_value: value ?? null }),
   list: () => rpc<ProjectSummary[]>("workspace_list"),
   get: (id) => rpc<Project>("workspace_snapshot", { p_id: id }),
-  create: (name, due, memberName) =>
+  create: (name, due, memberName, course = "") =>
     rpc<Project>("workspace_create", {
       p_name: name,
       p_due: due,
       p_member_name: memberName,
+      p_course: course,
     }),
   join: (code, memberName) =>
     rpc<Project>("workspace_join", { p_code: code, p_member_name: memberName }),
