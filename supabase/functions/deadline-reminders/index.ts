@@ -13,6 +13,44 @@ Deno.serve(async (request) => {
     appUrl = Deno.env.get("APP_URL");
   if (!appUrl)
     return new Response("App URL is not configured", { status: 503 });
+  const input = await request.json().catch(() => ({}));
+  if (input?.mode === "test-email") {
+    // Operator-only test: the caller cannot choose a recipient or enable team email.
+    const recipient = Deno.env.get("REMINDER_TEST_EMAIL");
+    if (!key || !from || !recipient)
+      return new Response("Email test is not configured", { status: 503 });
+    try {
+      const result = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": `cockado-setup-test/${new Date().toISOString().slice(0, 10)}`,
+        },
+        body: JSON.stringify({
+          from,
+          to: [recipient],
+          subject: "Cock-A-Do reminder test",
+          text: `Your Cock-A-Do email connection works. This is a setup test, not a project deadline reminder.\n\nOpen Cock-A-Do: ${appUrl}\n\nTeam email reminders remain off until a sending domain is verified.`,
+        }),
+      });
+      const response = await result.json().catch(() => ({}));
+      return Response.json(
+        {
+          emailTest: result.ok,
+          providerStatus: result.status,
+          ...(result.ok ? { id: response.id } : {}),
+        },
+        { status: result.ok ? 200 : 502 },
+      );
+    } catch {
+      return new Response("Could not send the email test", { status: 502 });
+    }
+  }
+  if (input?.mode)
+    return new Response("Unknown reminder mode", { status: 400 });
   const admin = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
