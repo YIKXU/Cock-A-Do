@@ -9,6 +9,7 @@ Public URL: https://project-lknjr.vercel.app/
 - Deployed `deadline-reminders` with its shared module. The endpoint accepts authenticated scheduled POST requests using its own server secret. Google and Supabase credentials remain in their existing service settings.
 - Stored VAPID keys, cron secret, app URL and sender settings in private Edge secrets. The database exposes only the public VAPID key and delivery readiness to signed-in app users.
 - Created the two named Vault entries and one Cron job, `cockado-deadline-reminders`, on `0 * * * *` (hourly, at the hour). Phone readiness is on. Team email readiness is off.
+- The first timed run at **22:00 Singapore time** succeeded, and its actual HTTP response was 200 with zero delivery failures. No devices were subscribed at that point. The scheduler's HTTP timeout is explicitly 120 seconds so a populated batch has time to finish.
 - Created a Resend key with Sending access and stored it privately in Supabase. Added a server-only test mode fixed to the configured Resend account address. The actual test returned HTTP 200 and Resend recorded Delivered, subject “Cock-A-Do reminder test”. No team email was enabled.
 - Verified the public page, manifest, icons and service worker return HTTP 200. The worker script has `Cache-Control: no-cache`. Google sign-in returned to the public site, loaded the existing project and saved reminder preferences.
 - Verified the worker with zero subscribed devices: HTTP 200, phone channel active, no failures or sends, email skipped.
@@ -29,7 +30,6 @@ References: [Google basic-identity testing exception](https://support.google.com
 ## Remaining verification
 
 - Enable notifications and confirm a real background push on a physical phone.
-- Verify a timed Cron run after its first scheduled hour; the schedule itself is installed and active.
 - Verify an owned sending domain before enabling email for teammates.
 
 No private keys or tokens are included in this record. This project has no configured Space mapping; the deployment record is saved locally in the repository under `outputs/`.
