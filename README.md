@@ -1,5 +1,7 @@
 # Cock-A-Do
-
+<p align="center">
+  <img src="public/mascot-peek.png" width="140" alt="Cock-A-Do">
+</p>
 A phone-friendly workspace for student group projects. Agree on deliverables, see what you need to do, keep project links together and get deadline reminders.
 
 **[Open the public app](https://project-lknjr.vercel.app/)**
