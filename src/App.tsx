@@ -355,7 +355,6 @@ export default function App() {
             <span className="brand-mark">
               <img src="/mascot-peek.png" alt="" />
             </span>
-            Cock-A-Do
           </button>
           {actor && (
             <div className="header-actions">
